@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<title>Montagewetter</title>
+<style>
+  body{margin:0;padding:12px;font-family:"Segoe UI",Arial,sans-serif;font-size:13px;color:#1d2733;background:#ffffff}
+  h1{font-size:16px;margin:0 0 8px}
+  .bar{margin-bottom:12px}
+  .bar span{display:inline-block;margin-right:10px;color:#66727f;font-size:12px}
+  .bar input{padding:4px 6px;border:1px solid #b8c3ce;font-size:13px}
+  .bar button{padding:5px 12px;border:0;background:#1f5fa8;color:#ffffff;font-size:13px;cursor:pointer}
+  .card{background:#f4f7fa;border:1px solid #d6dde5;padding:12px;margin-bottom:12px}
+  .ampel{display:inline-block;width:46px;height:46px;border-radius:23px;vertical-align:middle;margin-right:12px}
+  .gruen{background:#2e9e5b} .gelb{background:#e0a21b} .rot{background:#cf3b3b}
+  .titel{font-size:17px;font-weight:bold}
+  .sub{color:#66727f}
+  .kopf{display:inline-block;vertical-align:middle}
+  .wert{display:inline-block;margin:10px 22px 0 0}
+  .wert b{display:block;font-size:18px}
+  .wert span{font-size:11px;color:#66727f}
+  table{border-collapse:collapse;width:100%}
+  th,td{padding:3px 6px;text-align:right;border-bottom:1px solid #d6dde5}
+  th:first-child,td:first-child{text-align:left}
+  th{color:#66727f;font-weight:normal}
+  tr.arbeit td{font-weight:bold}
+  .tag{display:inline-block;border:1px solid #d6dde5;background:#ffffff;padding:5px 8px;margin:0 6px 6px 0;min-width:70px;text-align:center;cursor:pointer}
+  .tag.aktiv{border:2px solid #1f5fa8;padding:4px 7px}
+  .tag i{display:block;height:5px;margin-top:4px}
+  .hinweis{font-size:11px;color:#66727f;margin-top:8px}
+  .fehler{color:#cf3b3b;font-weight:bold}
+  #dbg{font-size:11px;color:#66727f;margin-top:6px;word-break:break-all}
+</style>
+</head>
+<body>
+
+<h1>Montagewetter</h1>
+
+<div class="bar">
+  <span>PLZ<br><input id="plz" size="6"></span>
+  <span>Ort<br><input id="ort" size="18"></span>
+  <span>Montagedatum (TT.MM.JJJJ)<br><input id="datum" size="12"></span>
+  <button id="los" type="button">Anzeigen</button>
+</div>
+
+<div id="out">Seite geladen. Bitte PLZ/Ort prüfen und auf &quot;Anzeigen&quot; klicken.</div>
+
+<p class="hinweis">
+  Wetterdaten: Deutscher Wetterdienst (DWD, MOSMIX-Prognose) über Bright Sky (brightsky.dev).
+  Ortssuche: &copy; OpenStreetMap-Mitwirkende. Die Ampel ist ein Richtwert für Arbeiten auf dem Dach
+  (7 bis 17 Uhr) und ersetzt nicht die Entscheidung vor Ort.
+</p>
+<div id="dbg"></div>
+
+<script>
+(function(){
+  var out = document.getElementById('out');
+  var dbg = document.getElementById('dbg');
+  var daten = null, gewaehlt = '';
+
+  function esc(s){
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+  window.onerror = function(m, u, l){
+    dbg.innerHTML += '<br>Skriptfehler: ' + esc(m) + ' (Zeile ' + l + ')';
+  };
+
+  /* ---------- Adressparameter lesen ---------- */
+  function dec(s){
+    s = s.replace(/\+/g, ' ');
+    try { return decodeURIComponent(s); } catch(e) { try { return unescape(s); } catch(e2) { return s; } }
+  }
+  function params(){
+    var o = {}, s = location.search.replace(/^\?/, ''), i, kv, p;
+    if(!s) return o;
+    p = s.split('&');
+    for(i = 0; i < p.length; i++){
+      kv = p[i].split('=');
+      o[dec(kv[0]).toLowerCase()] = dec(kv.slice(1).join('='));
+    }
+    return o;
+  }
+  function sauber(v){            // nicht ersetzte Platzhalter ignorieren
+    v = (v || '').replace(/^\s+|\s+$/g, '');
+    if(v.charAt(0) === '<' || v.charAt(0) === '%') return '';
+    return v;
+  }
+
+  /* ---------- Datum ---------- */
+  var WT = ['So','Mo','Di','Mi','Do','Fr','Sa'];
+  function z2(n){ return (n < 10 ? '0' : '') + n; }
+  function iso(d){ return d.getFullYear() + '-' + z2(d.getMonth()+1) + '-' + z2(d.getDate()); }
+  function mk(s){ return new Date(parseInt(s.substr(0,4),10), parseInt(s.substr(5,2),10)-1, parseInt(s.substr(8,2),10), 12, 0, 0); }
+  function heute(){ return iso(new Date()); }
+  function plusTage(s, n){ var d = mk(s); d.setDate(d.getDate() + n); return iso(d); }
+  function parseDatum(s){
+    var m;
+    s = sauber(s);
+    if(!s) return '';
+    m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if(m) return m[1] + '-' + m[2] + '-' + m[3];
+    m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})/);
+    if(m) return (m[3].length === 2 ? '20' + m[3] : m[3]) + '-' + z2(parseInt(m[2],10)) + '-' + z2(parseInt(m[1],10));
+    return '';
+  }
+  function tagText(s, lang){
+    var d = mk(s);
+    var dm = z2(d.getDate()) + '.' + z2(d.getMonth()+1) + '.';
+    return lang ? WT[d.getDay()] + ', ' + dm + d.getFullYear() : WT[d.getDay()] + ' ' + dm;
+  }
+
+  /* ---------- Bewertung ---------- */
+  var COND = {dry:'trocken', fog:'Nebel', rain:'Regen', sleet:'Schneeregen', snow:'Schnee', hail:'Hagel', thunderstorm:'Gewitter'};
+  var RANG = {thunderstorm:6, hail:5, snow:4, sleet:3, rain:2, fog:1, dry:0};
+  var LEVELTXT = ['Gut geeignet', 'Bedingt geeignet', 'Nicht empfohlen'];
+  var LEVELCLS = ['gruen', 'gelb', 'rot'];
+
+  function rund(x, n){ var f = Math.pow(10, n || 0); return Math.round(x * f) / f; }
+
+  function bewerte(std){
+    var h = [], i, s, g, gust = 0, regen = 0, tmin = 99, tmax = -99, worst = 'dry';
+    for(i = 0; i < std.length; i++){ if(std[i].h >= 7 && std[i].h <= 17) h.push(std[i]); }
+    if(!h.length) return null;
+    for(i = 0; i < h.length; i++){
+      s = h[i];
+      g = (s.gust !== null && s.gust !== undefined) ? s.gust : (s.wind || 0);
+      if(g > gust) gust = g;
+      regen += (s.precip || 0);
+      if(s.temp !== null && s.temp !== undefined){ if(s.temp < tmin) tmin = s.temp; if(s.temp > tmax) tmax = s.temp; }
+      if((RANG[s.cond] || 0) > (RANG[worst] || 0)) worst = s.cond;
+    }
+    var level = 0, gruende = [];
+    function up(l, t){ if(l > level) level = l; gruende.push(t); }
+    if(gust >= 60) up(2, 'Starke Böen bis ' + rund(gust) + ' km/h (Dacharbeiten nicht empfohlen)');
+    else if(gust >= 40) up(1, 'Böen bis ' + rund(gust) + ' km/h, Module und Material sichern');
+    if(regen >= 3) up(2, 'Regen, ca. ' + rund(regen, 1) + ' mm');
+    else if(regen >= 0.3) up(1, 'Etwas Regen, ca. ' + rund(regen, 1) + ' mm');
+    if(worst === 'thunderstorm' || worst === 'hail') up(2, COND[worst]);
+    else if(worst === 'snow' || worst === 'sleet') up(2, COND[worst] + ' (Rutschgefahr auf dem Dach)');
+    else if(worst === 'fog') up(1, 'Nebel, nasse und rutschige Flächen möglich');
+    if(tmin <= -5) up(2, 'Strenger Frost, Tiefstwert ' + rund(tmin, 1) + ' °C');
+    else if(tmin <= 0) up(1, 'Frost, morgens Glätte möglich (Tiefstwert ' + rund(tmin, 1) + ' °C)');
+    if(!gruende.length) gruende.push('Keine Einschränkungen erkennbar');
+    return {level:level, gruende:gruende, gust:gust, regen:regen, tmin:tmin, tmax:tmax, cond:worst};
+  }
+
+  /* ---------- Anzeige ---------- */
+  function render(){
+    var tage, html = '', b, i, j, t, x, besser, rows, s;
+    if(!daten) return;
+    tage = [];
+    for(t in daten.tage){ if(daten.tage.hasOwnProperty(t)) tage.push(t); }
+    tage.sort();
+
+    if(!daten.tage[gewaehlt]){
+      html += '<div class="card"><span class="fehler">Für ' + esc(tagText(gewaehlt, true)) + ' liegt keine Prognose vor.</span><br>' +
+              'Der DWD liefert etwa 10 Tage im Voraus. Wähle einen Tag aus der Liste unten.</div>';
+    } else {
+      b = bewerte(daten.tage[gewaehlt]);
+      if(b){
+        html += '<div class="card"><span class="ampel ' + LEVELCLS[b.level] + '"></span><span class="kopf">' +
+                '<span class="titel">' + esc(LEVELTXT[b.level]) + '</span><br>' +
+                '<span class="sub">' + esc(tagText(gewaehlt, true)) + ' in ' + esc(daten.ort) + '</span></span><br>' +
+                '<div class="wert"><b>' + rund(b.tmin) + ' bis ' + rund(b.tmax) + ' °C</b><span>Temperatur 7-17 Uhr</span></div>' +
+                '<div class="wert"><b>' + rund(b.regen, 1) + ' mm</b><span>Regen 7-17 Uhr</span></div>' +
+                '<div class="wert"><b>' + rund(b.gust) + ' km/h</b><span>stärkste Böen</span></div>' +
+                '<ul>';
+        for(i = 0; i < b.gruende.length; i++) html += '<li>' + esc(b.gruende[i]) + '</li>';
+        html += '</ul>';
+        if(b.level > 0){
+          besser = [];
+          for(i = 0; i < tage.length && besser.length < 3; i++){
+            if(tage[i] > gewaehlt){ x = bewerte(daten.tage[tage[i]]); if(x && x.level === 0) besser.push(esc(tagText(tage[i], false))); }
+          }
+          if(besser.length) html += '<div class="sub">Bessere Tage: ' + besser.join(', ') + '</div>';
+        }
+        html += '</div>';
+
+        html += '<div class="card"><table><tr><th>Uhr</th><th>Wetter</th><th>Temp.</th><th>Regen</th><th>Wind</th><th>Böen</th></tr>';
+        rows = daten.tage[gewaehlt];
+        for(j = 0; j < rows.length; j++){
+          s = rows[j];
+          if(s.h < 6 || s.h > 18) continue;
+          html += '<tr' + (s.h >= 7 && s.h <= 17 ? ' class="arbeit"' : '') + '><td>' + s.h + '</td>' +
+                  '<td>' + esc(COND[s.cond] || '') + '</td>' +
+                  '<td>' + (s.temp !== null ? rund(s.temp, 1) + ' °C' : '-') + '</td>' +
+                  '<td>' + rund(s.precip || 0, 1) + ' mm</td>' +
+                  '<td>' + (s.wind !== null ? rund(s.wind) + ' km/h' : '-') + '</td>' +
+                  '<td>' + (s.gust !== null ? rund(s.gust) + ' km/h' : '-') + '</td></tr>';
+        }
+        html += '</table></div>';
+      }
+    }
+
+    html += '<div class="card">';
+    for(i = 0; i < tage.length; i++){
+      x = bewerte(daten.tage[tage[i]]);
+      if(!x) continue;
+      html += '<div class="tag' + (tage[i] === gewaehlt ? ' aktiv' : '') + '" data-t="' + tage[i] + '">' +
+              esc(tagText(tage[i], false)) + '<br>' + rund(x.tmax) + '°<i class="' + LEVELCLS[x.level] + '"></i></div>';
+    }
+    html += '</div>';
+    out.innerHTML = html;
+
+    var nodes = out.getElementsByTagName('div');
+    for(i = 0; i < nodes.length; i++){
+      if(nodes[i].className.indexOf('tag') === 0){
+        (function(n){
+          n.onclick = function(){
+            gewaehlt = n.getAttribute('data-t');
+            document.getElementById('datum').value = tagText(gewaehlt, true).substr(4);
+            render();
+          };
+        })(nodes[i]);
+      }
+    }
+  }
+
+  /* ---------- Netzwerk ---------- */
+  function getJSON(url, ok, fail){
+    var x = new XMLHttpRequest();
+    var host = url.split('/')[2];
+    x.open('GET', url, true);
+    x.timeout = 20000;
+    x.onreadystatechange = function(){
+      if(x.readyState !== 4) return;
+      if(x.status >= 200 && x.status < 300){
+        var j;
+        try { j = JSON.parse(x.responseText); } catch(e){ fail('Antwort von ' + host + ' nicht lesbar'); return; }
+        ok(j);
+      } else if(x.status === 0){
+        fail('Keine Verbindung zu ' + host + ' (Status 0: blockiert oder offline)');
+      } else {
+        fail('Fehler von ' + host + ' (Status ' + x.status + ')');
+      }
+    };
+    x.ontimeout = function(){ fail('Zeitüberschreitung bei ' + host); };
+    try { x.send(); } catch(e){ fail('Anfrage an ' + host + ' nicht möglich: ' + e.message); }
+  }
+
+  function fehler(m){ out.innerHTML = '<div class="card fehler">' + esc(m) + '</div>'; }
+
+  function geocode(strasse, plz, ort, ok, fail){
+    var vorn = (plz + ' ' + ort).replace(/^\s+|\s+$/g, '');
+    function frage(text, next){
+      getJSON('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=de&accept-language=de&q=' +
+              encodeURIComponent(text), next, fail);
+    }
+    if(strasse){
+      frage(strasse + ', ' + vorn, function(r){
+        if(r.length) ok(r); else frage(vorn, ok);
+      });
+    } else {
+      frage(vorn, ok);
+    }
+  }
+
+  function laden(){
+    var plz = document.getElementById('plz').value.replace(/^\s+|\s+$/g, '');
+    var ort = document.getElementById('ort').value.replace(/^\s+|\s+$/g, '');
+    var strasse = sauber(params().strasse);
+    var datum = parseDatum(document.getElementById('datum').value) || heute();
+    gewaehlt = datum;
+    if(!plz && !ort){ fehler('Bitte PLZ oder Ort eingeben.'); return; }
+    out.innerHTML = '<div class="card">Lade Wetterdaten ...</div>';
+
+    geocode(strasse, plz, ort, function(res){
+      if(!res.length){ fehler('Ort nicht gefunden: ' + plz + ' ' + ort); return; }
+      var lat = parseFloat(res[0].lat), lon = parseFloat(res[0].lon);
+      var von = heute(), bis = plusTage(von, 10);
+      if(datum < von) von = datum;
+      if(datum > bis) bis = datum;
+      getJSON('https://api.brightsky.dev/weather?lat=' + lat + '&lon=' + lon +
+              '&date=' + von + '&last_date=' + bis + '&tz=Europe/Berlin', function(j){
+        var tage = {}, i, w, d, h, list = j.weather || [];
+        for(i = 0; i < list.length; i++){
+          w = list[i];
+          d = w.timestamp.substr(0, 10);
+          h = parseInt(w.timestamp.substr(11, 2), 10);
+          if(!tage[d]) tage[d] = [];
+          tage[d].push({h:h,
+            temp:(w.temperature === undefined ? null : w.temperature),
+            precip:w.precipitation,
+            wind:(w.wind_speed === undefined ? null : w.wind_speed),
+            gust:(w.wind_gust_speed === undefined ? null : w.wind_gust_speed),
+            cond:w.condition || 'dry'});
+        }
+        daten = {tage:tage, ort:(plz + ' ' + ort).replace(/^\s+|\s+$/g, '')};
+        render();
+      }, fehler);
+    }, fehler);
+  }
+
+  /* ---------- Start ---------- */
+  var P = params();
+  document.getElementById('plz').value = sauber(P.plz);
+  document.getElementById('ort').value = sauber(P.ort);
+  var d0 = parseDatum(P.datum) || heute();
+  document.getElementById('datum').value = tagText(d0, true).substr(4);
+  document.getElementById('los').onclick = laden;
+  dbg.innerHTML = 'Empfangene Adresse: ' + esc(location.href);
+  if(document.getElementById('plz').value || document.getElementById('ort').value) laden();
+})();
+</script>
+</body>
+</html>
